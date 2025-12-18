@@ -1,8 +1,7 @@
 pub use rustls;
 
 use rustls::SupportedCipherSuite;
-use rustls::crypto::{self, CipherSuiteCommon, CryptoProvider};
-use rustls::enums::CipherSuite;
+use rustls::crypto::{self, CipherSuite, CipherSuiteCommon, CryptoProvider};
 
 mod aead;
 mod hash;

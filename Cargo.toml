@@ -6,10 +6,11 @@ edition = "2024"
 [features]
 default = ["aws-lc-rs"]
 aws-lc-rs = ["rustls/aws-lc-rs"]
-ring = ["rustls/ring"]
+ring = ["dep:rustls-ring"]
 
 [dependencies]
-rustls = { git = "https://github.com/rustls/rustls", rev = "d7675e3c09eb5d7b8553406750e3954fc8fd9fee", default-features = false, features = ["std"] }
+rustls = { git = "https://github.com/rustls/rustls", rev = "20cb8d2fd0b3076459567b65ee38837987b221c6", default-features = false, features = ["std"] }
+rustls-ring = { git = "https://github.com/rustls/rustls", rev = "20cb8d2fd0b3076459567b65ee38837987b221c6", optional = true }
 aegis = "0.9"
 sha2 = "0.10"
 hmac = "0.12"

@@ -32,7 +32,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     #[cfg(feature = "aws-lc-rs")]
     let default_provider = rustls::crypto::aws_lc_rs::DEFAULT_PROVIDER.clone();
     #[cfg(feature = "ring")]
-    let default_provider = rustls::crypto::ring::DEFAULT_PROVIDER.clone();
+    let default_provider = rustls_ring::DEFAULT_PROVIDER.clone();
     let mut provider = rustls_aegis::provider(default_provider);
 
     println!("Available TLS 1.3 Cipher suites:");

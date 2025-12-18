@@ -1,7 +1,6 @@
 use rustls::crypto::cipher::{
-    AeadKey, InboundOpaqueMessage, InboundPlainMessage, Iv, MessageDecrypter, MessageEncrypter,
-    OutboundOpaqueMessage, OutboundPlainMessage, PrefixedPayload, Tls13AeadAlgorithm,
-    UnsupportedOperationError, make_tls13_aad,
+    AeadKey, EncodedMessage, InboundOpaque, Iv, MessageDecrypter, MessageEncrypter, OutboundOpaque,
+    OutboundPlain, Tls13AeadAlgorithm, UnsupportedOperationError, make_tls13_aad,
 };
 use rustls::enums::{ContentType, ProtocolVersion};
 use rustls::{ConnectionTrafficSecrets, Error};
@@ -79,14 +78,14 @@ macro_rules! aegis_mod {
             impl MessageEncrypter for Tls13AegisCipher {
                 fn encrypt(
                     &mut self,
-                    m: OutboundPlainMessage<'_>,
+                    m: EncodedMessage<OutboundPlain<'_>>,
                     seq: u64,
-                ) -> Result<OutboundOpaqueMessage, Error> {
+                ) -> Result<EncodedMessage<OutboundOpaque>, Error> {
                     let payload_len = m.payload.len();
                     let inner_len = payload_len + 1;
                     let total_len = inner_len + TAG_LEN;
 
-                    let mut payload = PrefixedPayload::with_capacity(total_len);
+                    let mut payload = OutboundOpaque::with_capacity(total_len);
                     payload.extend_from_chunks(&m.payload);
                     payload.extend_from_slice(&[u8::from(m.typ)]);
 
@@ -97,11 +96,11 @@ macro_rules! aegis_mod {
 
                     payload.extend_from_slice(&tag);
 
-                    Ok(OutboundOpaqueMessage {
-                        typ: ContentType::ApplicationData,
-                        version: ProtocolVersion::TLSv1_2,
+                    Ok(EncodedMessage::new(
+                        ContentType::ApplicationData,
+                        ProtocolVersion::TLSv1_2,
                         payload,
-                    })
+                    ))
                 }
 
                 fn encrypted_payload_len(&self, payload_len: usize) -> usize {
@@ -112,16 +111,16 @@ macro_rules! aegis_mod {
             impl MessageDecrypter for Tls13AegisCipher {
                 fn decrypt<'a>(
                     &mut self,
-                    mut m: InboundOpaqueMessage<'a>,
+                    mut m: EncodedMessage<InboundOpaque<'a>>,
                     seq: u64,
-                ) -> Result<InboundPlainMessage<'a>, Error> {
+                ) -> Result<EncodedMessage<&'a [u8]>, Error> {
                     let total_len = m.payload.len();
                     if total_len < TAG_LEN + 1 {
                         return Err(Error::DecryptError);
                     }
                     let payload_len = total_len - TAG_LEN;
-                    let (ct, tag) = m.payload.split_at_mut(payload_len);
-                    let tag = Tag::try_from(tag).unwrap();
+                    let (ct, tag) = m.payload.as_mut().split_at_mut(payload_len);
+                    let tag = Tag::try_from(&*tag).unwrap();
                     let nonce = self.make_nonce(seq);
                     let ad = make_tls13_aad(total_len);
                     let cipher = <$aegis_cipher>::new(&self.key, &nonce);
