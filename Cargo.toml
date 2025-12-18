@@ -19,7 +19,7 @@ clap = { version = "4.5", features = ["derive"] }
 url = "2.5"
 
 [dev-dependencies]
-criterion = "0.7"
+criterion = "0.8"
 rcgen = "0.14"
 
 [[bench]]
