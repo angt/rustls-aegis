@@ -1,15 +1,13 @@
 use rustls::crypto::cipher::{
-    AeadKey, InboundOpaqueMessage, InboundPlainMessage, Iv, MessageDecrypter, MessageEncrypter,
-    OutboundOpaqueMessage, OutboundPlainMessage, PrefixedPayload, Tls13AeadAlgorithm,
-    UnsupportedOperationError, make_tls13_aad,
+    AeadKey, InboundOpaque, Iv, Nonce, OutboundPlain, Record, RecordDecrypter, RecordEncrypter,
+    Tls13AeadAlgorithm, UnsupportedOperationError, encode_record_header, make_tls13_aad,
 };
-use rustls::enums::{ContentType, ProtocolVersion};
+use rustls::enums::ContentType;
 use rustls::{ConnectionTrafficSecrets, Error};
 
 const KEY_LEN: usize = 16;
 const NONCE_LEN: usize = 16;
 const TAG_LEN: usize = 16;
-const IV_LEN: usize = 16;
 
 macro_rules! aegis_mod {
     (
@@ -20,27 +18,17 @@ macro_rules! aegis_mod {
     ) => {
         mod $internal_mod_name {
             use super::*;
-            use $aegis_module::{Key, Nonce, Tag};
+            use $aegis_module::{Key, Tag};
 
             pub(crate) struct $public_name;
 
             impl Tls13AeadAlgorithm for $public_name {
-                fn encrypter(&self, key: AeadKey, iv: Iv) -> Box<dyn MessageEncrypter> {
-                    let mut aegis_key = [0u8; KEY_LEN];
-                    aegis_key.copy_from_slice(key.as_ref());
-                    Box::new(Tls13AegisCipher {
-                        key: Key::from(aegis_key),
-                        iv,
-                    })
+                fn encrypter(&self, key: AeadKey, iv: Iv) -> Box<dyn RecordEncrypter> {
+                    Box::new(Tls13AegisCipher::new(&key, iv))
                 }
 
-                fn decrypter(&self, key: AeadKey, iv: Iv) -> Box<dyn MessageDecrypter> {
-                    let mut aegis_key = [0u8; KEY_LEN];
-                    aegis_key.copy_from_slice(key.as_ref());
-                    Box::new(Tls13AegisCipher {
-                        key: Key::from(aegis_key),
-                        iv,
-                    })
+                fn decrypter(&self, key: AeadKey, iv: Iv) -> Box<dyn RecordDecrypter> {
+                    Box::new(Tls13AegisCipher::new(&key, iv))
                 }
 
                 fn key_len(&self) -> usize {
@@ -48,7 +36,7 @@ macro_rules! aegis_mod {
                 }
 
                 fn iv_len(&self) -> usize {
-                    IV_LEN
+                    NONCE_LEN
                 }
 
                 fn extract_keys(
@@ -66,42 +54,46 @@ macro_rules! aegis_mod {
             }
 
             impl Tls13AegisCipher {
+                fn new(key: &AeadKey, iv: Iv) -> Self {
+                    let mut aegis_key = [0u8; KEY_LEN];
+                    aegis_key.copy_from_slice(key.as_ref());
+                    Self {
+                        key: Key::from(aegis_key),
+                        iv,
+                    }
+                }
+
                 #[inline(always)]
-                fn make_nonce(&self, seq: u64) -> Nonce {
-                    let mut nonce = [0u8; NONCE_LEN];
-                    nonce[NONCE_LEN - IV_LEN..].copy_from_slice(self.iv.as_ref());
-                    let tail = seq ^ u64::from_be_bytes(nonce[8..].try_into().unwrap());
-                    nonce[8..].copy_from_slice(&tail.to_be_bytes());
-                    Nonce::from(nonce)
+                fn instantiate(&self, seq: u64) -> Result<$aegis_cipher, Error> {
+                    let nonce = Nonce::new(&self.iv, seq).to_array::<NONCE_LEN>()?;
+                    Ok(<$aegis_cipher>::new(&self.key, &nonce))
                 }
             }
 
-            impl MessageEncrypter for Tls13AegisCipher {
+            impl RecordEncrypter for Tls13AegisCipher {
                 fn encrypt(
                     &mut self,
-                    m: OutboundPlainMessage<'_>,
+                    msg: Record<OutboundPlain<'_>>,
                     seq: u64,
-                ) -> Result<OutboundOpaqueMessage, Error> {
-                    let payload_len = m.payload.len();
-                    let inner_len = payload_len + 1;
-                    let total_len = inner_len + TAG_LEN;
+                    out: &mut Vec<u8>,
+                ) -> Result<(), Error> {
+                    let total_len = self.encrypted_payload_len(msg.payload.len());
+                    let typ = ContentType::ApplicationData;
+                    let cipher = self.instantiate(seq)?;
 
-                    let mut payload = PrefixedPayload::with_capacity(total_len);
-                    payload.extend_from_chunks(&m.payload);
-                    payload.extend_from_slice(&[u8::from(m.typ)]);
+                    let header = encode_record_header(typ, msg.version, total_len as u16);
+                    out.reserve(header.len() + total_len);
+                    out.extend_from_slice(&header);
+                    let start = out.len();
 
-                    let nonce = self.make_nonce(seq);
-                    let ad = make_tls13_aad(total_len);
-                    let cipher = <$aegis_cipher>::new(&self.key, &nonce);
-                    let tag = cipher.encrypt_in_place(payload.as_mut(), &ad);
+                    msg.payload.copy_to_vec(out);
+                    out.extend_from_slice(&msg.typ.to_array());
 
-                    payload.extend_from_slice(&tag);
+                    let aad = make_tls13_aad(typ, msg.version.encode(), total_len);
+                    let tag = cipher.encrypt_in_place(&mut out[start..], &aad);
+                    out.extend_from_slice(&tag);
 
-                    Ok(OutboundOpaqueMessage {
-                        typ: ContentType::ApplicationData,
-                        version: ProtocolVersion::TLSv1_2,
-                        payload,
-                    })
+                    Ok(())
                 }
 
                 fn encrypted_payload_len(&self, payload_len: usize) -> usize {
@@ -109,29 +101,28 @@ macro_rules! aegis_mod {
                 }
             }
 
-            impl MessageDecrypter for Tls13AegisCipher {
+            impl RecordDecrypter for Tls13AegisCipher {
                 fn decrypt<'a>(
                     &mut self,
-                    mut m: InboundOpaqueMessage<'a>,
+                    mut record: Record<InboundOpaque<'a>>,
                     seq: u64,
-                ) -> Result<InboundPlainMessage<'a>, Error> {
-                    let total_len = m.payload.len();
+                ) -> Result<Record<&'a [u8]>, Error> {
+                    let total_len = record.payload.len();
                     if total_len < TAG_LEN + 1 {
                         return Err(Error::DecryptError);
                     }
                     let payload_len = total_len - TAG_LEN;
-                    let (ct, tag) = m.payload.split_at_mut(payload_len);
-                    let tag = Tag::try_from(tag).unwrap();
-                    let nonce = self.make_nonce(seq);
-                    let ad = make_tls13_aad(total_len);
-                    let cipher = <$aegis_cipher>::new(&self.key, &nonce);
+                    let cipher = self.instantiate(seq)?;
+                    let aad = make_tls13_aad(record.typ, record.version.version(), total_len);
 
+                    let (ciphertext, tag) = record.payload.split_at_mut(payload_len);
+                    let tag = Tag::try_from(tag).map_err(|_| Error::DecryptError)?;
                     cipher
-                        .decrypt_in_place(ct, &tag, &ad)
+                        .decrypt_in_place(ciphertext, &tag, &aad)
                         .map_err(|_| Error::DecryptError)?;
 
-                    m.payload.truncate(payload_len);
-                    m.into_tls13_unpadded_message()
+                    record.payload.truncate(payload_len);
+                    record.into_tls13_unpadded_record()
                 }
             }
         }

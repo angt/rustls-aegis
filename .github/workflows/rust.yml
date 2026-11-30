@@ -11,12 +11,37 @@ env:
 
 jobs:
   build:
-
     runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        # The AEGIS suites must work with either crypto backend. `tests/tls13.rs`
+        # drives a real handshake over each suite and a TLS-1.2 fallback.
+        features: [ "aws-lc-rs,demo", "ring,demo" ]
 
     steps:
     - uses: actions/checkout@v4
+    - name: Format
+      run: cargo fmt --check
+    - name: Clippy
+      run: cargo clippy --all-targets --no-default-features --features "${{ matrix.features }}" -- -D warnings
     - name: Build
-      run: cargo build --verbose
+      run: cargo build --verbose --no-default-features --features "${{ matrix.features }}"
     - name: Run tests
+      run: cargo test --verbose --no-default-features --features "${{ matrix.features }}"
+    # `--test` executes every benchmark once, so duplicate benchmark IDs (which
+    # criterion only rejects at runtime) fail here instead of on a maintainer's
+    # machine.
+    - name: Smoke-run benchmarks
+      run: cargo bench --no-default-features --features "${{ matrix.features }}" -- --test
+
+  # The advertised adoption path is a plain library dependency: no demo binary,
+  # therefore no clap/url/webpki-roots.
+  library-only:
+    runs-on: ubuntu-latest
+    steps:
+    - uses: actions/checkout@v4
+    - name: Test default feature set
       run: cargo test --verbose
+    - name: Test without the demo feature
+      run: cargo test --verbose --no-default-features --features aws-lc-rs
