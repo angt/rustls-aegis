@@ -1,5 +1,5 @@
-use rustls::crypto::HashAlgorithm;
 use rustls::crypto::hash;
+use rustls::crypto::hash::HashAlgorithm;
 use sha2::Digest;
 
 pub(crate) struct Sha256;

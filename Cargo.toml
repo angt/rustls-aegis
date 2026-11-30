@@ -13,15 +13,20 @@ features = ["aws-lc-rs", "demo"]
 
 [features]
 default = ["aws-lc-rs"]
-aws-lc-rs = ["dep:rustls-aws-lc-rs"]
-ring = ["dep:rustls-ring"]
+aws-lc-rs = ["rustls/aws_lc_rs"]
+ring = ["rustls/ring"]
 # Only the `client` demo binary needs this; not enabled by default.
 demo = ["dep:clap", "dep:url", "dep:webpki-roots"]
 
+# rustls 0.23 fixes the TLS 1.3 IV at 12 bytes until the AEAD asks for more.
+# `iv_len()` is a 0.24 API backported to 0.23.46 in this fork, so upstream 0.23
+# cannot run AEGIS (it needs a 16-byte IV). The tag pins that backport.
+#
+# `tls12` is on because the provider keeps the backend's TLS 1.2 suites, and the
+# demo clears them when a suite is selected. `logging` quiets the unactionable
+# "no provider installed" noise when a caller does not set a process default.
 [dependencies]
-rustls = { version = "0.24.0-dev.3", default-features = false, features = ["std", "webpki"] }
-rustls-aws-lc-rs = { version = "0.24.0-dev.3", optional = true }
-rustls-ring = { version = "0.24.0-dev.3", optional = true }
+rustls = { git = "https://github.com/angt/rustls", tag = "aegis-0.23.46-1", default-features = false, features = ["std", "tls12", "logging"] }
 aegis = "0.9"
 sha2 = "0.11"
 hmac = "0.13"

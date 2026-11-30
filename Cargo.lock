@@ -708,6 +708,12 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "47d9d19d1d6efa0109d2f65ff4c85cddd50bd572e5a00127ab10987290bcefae"
 
 [[package]]
+name = "log"
+version = "0.4.35"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "5d15f86d12da44cd8d4ec3c73984537eb7f4cadcb9776a575a0a8a05ca11005c"
+
+[[package]]
 name = "memchr"
 version = "2.8.3"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -771,6 +777,12 @@ checksum = "12f40cff3dde1b6087cc5d5f5d4d65712f34016a03ed60e9c08dcc392736b5b7"
 dependencies = [
  "asn1-rs",
 ]
+
+[[package]]
+name = "once_cell"
+version = "1.21.4"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "9f7c3e4beb33f85d45ae3e3a1792185706c8e16d043238c593331cc7cd313b50"
 
 [[package]]
 name = "once_cell_polyfill"
@@ -966,10 +978,13 @@ dependencies = [
 
 [[package]]
 name = "rustls"
-version = "0.24.0-dev.3"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "e7378b5d914866a2f4314e852d1d54293aea3f5781f1191841821c63f7ef6af7"
+version = "0.23.46"
+source = "git+https://github.com/angt/rustls?tag=aegis-0.23.46-1#26e6d505665f90995396937f7308079469a8c97c"
 dependencies = [
+ "aws-lc-rs",
+ "log",
+ "once_cell",
+ "ring",
  "rustls-pki-types",
  "rustls-webpki",
  "subtle",
@@ -986,24 +1001,9 @@ dependencies = [
  "hmac",
  "rcgen",
  "rustls",
- "rustls-aws-lc-rs",
- "rustls-ring",
  "sha2",
  "url",
  "webpki-roots",
-]
-
-[[package]]
-name = "rustls-aws-lc-rs"
-version = "0.24.0-dev.3"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "147adff5d8dbf7ff0a6de8a72e6a7d9a558694b71a2a8c5d8ad63e08ba70dfc1"
-dependencies = [
- "aws-lc-rs",
- "rustls",
- "rustls-pki-types",
- "subtle",
- "zeroize",
 ]
 
 [[package]]
@@ -1016,24 +1016,13 @@ dependencies = [
 ]
 
 [[package]]
-name = "rustls-ring"
-version = "0.24.0-dev.3"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "2bb59cc88a65a3dae4a1b4cbad89a5a83e5bf8f78b0a6c624c51b7cdcaa501e1"
-dependencies = [
- "ring",
- "rustls",
- "rustls-pki-types",
- "subtle",
- "zeroize",
-]
-
-[[package]]
 name = "rustls-webpki"
-version = "0.104.0-alpha.8"
+version = "0.103.17"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "e4f05eb03bb89c8b88908947d1add6fbe564e58db7b686dbda59691aaec0e450"
+checksum = "e3a0760a887c14823fca5a1c970b01d47c328c696c0c64829d1df50e8f853fd5"
 dependencies = [
+ "aws-lc-rs",
+ "ring",
  "rustls-pki-types",
  "untrusted",
 ]

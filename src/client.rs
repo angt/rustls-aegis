@@ -12,15 +12,16 @@ compile_error!(
 );
 
 use clap::Parser;
-use std::borrow::Cow;
-use std::io::Write;
+use std::io::{Read, Write};
 use std::net::TcpStream;
 use std::process::ExitCode;
 use std::sync::Arc;
 use url::Url;
 
-use rustls::crypto::CipherSuite;
-use rustls::{ClientConfig, RootCertStore, Tls13CipherSuite, VecInput};
+use rustls::{
+    CipherSuite, ClientConfig, ClientConnection, RootCertStore, SupportedCipherSuite,
+    Tls13CipherSuite,
+};
 
 #[derive(Parser, Debug)]
 #[command(name = "client")]
@@ -48,6 +49,9 @@ fn aegis_suites() -> Vec<(&'static Tls13CipherSuite, &'static str)> {
             "TLS_AEGIS_128X4_SHA256",
         ),
     ]
+    .into_iter()
+    .filter_map(|(suite, name)| suite.tls13().map(|suite| (suite, name)))
+    .collect()
 }
 
 fn suite_name(suite: CipherSuite) -> String {
@@ -84,61 +88,51 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
 
     // The provider offers 128L by default; list the 128X2/128X4 test suites too
     // so they can be selected explicitly.
-    let mut candidates: Vec<&'static Tls13CipherSuite> =
-        rustls_aegis::ALL_AEGIS_CIPHER_SUITES.to_vec();
-    for suite in provider.tls13_cipher_suites.iter() {
-        if !candidates
-            .iter()
-            .any(|c| c.common.suite == suite.common.suite)
-        {
-            candidates.push(suite);
+    let mut candidates: Vec<SupportedCipherSuite> = rustls_aegis::ALL_AEGIS_CIPHER_SUITES.to_vec();
+    for suite in provider.cipher_suites.iter() {
+        if !candidates.iter().any(|c| c.suite() == suite.suite()) {
+            candidates.push(*suite);
         }
     }
 
     println!("Available TLS 1.3 cipher suites:");
     for (i, suite) in candidates.iter().enumerate() {
-        println!("  {i}: {}", suite_name(suite.common.suite));
+        println!("  {i}: {}", suite_name(suite.suite()));
     }
 
     if let Some(selection) = &args.cipher_suite {
         let selected = select(&candidates, selection)?;
         println!("\nUsing {} cipher suite(s)", selected.len());
-        provider.tls13_cipher_suites = Cow::Owned(selected);
+        provider.cipher_suites = selected;
         // AEGIS is TLS 1.3 only; dropping the TLS 1.2 suites stops a peer that
         // speaks only TLS 1.2 from negotiating AES-GCM instead.
-        provider.tls12_cipher_suites = Cow::Owned(Vec::new());
+        provider.cipher_suites.retain(|s| s.tls13().is_some());
     }
 
     let root_store = RootCertStore {
         roots: webpki_roots::TLS_SERVER_ROOTS.into(),
     };
 
-    let config = Arc::new(
-        ClientConfig::builder(Arc::new(provider))
-            .with_root_certificates(root_store)
-            .with_no_client_auth()?,
-    );
+    let config = ClientConfig::builder_with_provider(Arc::new(provider))
+        .with_safe_default_protocol_versions()?
+        .with_root_certificates(root_store)
+        .with_no_client_auth();
 
     let server_name = rustls::pki_types::ServerName::try_from(hostname.clone())?;
     let mut sock = TcpStream::connect((hostname.as_str(), port))?;
     println!("Connected to {hostname}:{port}");
 
-    let mut tls_out = Vec::new();
-    let mut conn = config.connect(server_name).build(&mut tls_out)?;
-    let mut tls_in = VecInput::default();
-    let mut plaintext = Vec::new();
+    let mut conn = ClientConnection::new(Arc::new(config), server_name)?;
 
     // The client speaks first; keep exchanging flights until the handshake ends.
     while conn.is_handshaking() {
-        sock.write_all(&tls_out)?;
-        tls_out.clear();
-
-        if tls_in.read(&mut sock)? == 0 {
+        conn.write_tls(&mut sock)?;
+        if conn.read_tls(&mut sock)? == 0 {
             return Err("server closed the connection during the handshake".into());
         }
-        conn.read_tls(&mut tls_in, &mut tls_out)
-            .handle_all(&mut plaintext)?;
+        conn.process_new_packets()?;
     }
+    conn.write_tls(&mut sock)?;
 
     println!(
         "Handshake completed: {:?} over {:?}",
@@ -153,27 +147,32 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
         url.path()
     };
     let request = format!("GET {path} HTTP/1.1\r\nHost: {hostname}\r\nConnection: close\r\n\r\n");
-    conn.write(request.as_bytes().into(), &mut tls_out)?;
-    sock.write_all(&tls_out)?;
-    tls_out.clear();
+    conn.writer().write_all(request.as_bytes())?;
+    conn.write_tls(&mut sock)?;
 
-    while tls_in.read(&mut sock)? > 0 {
-        let state = conn
-            .read_tls(&mut tls_in, &mut tls_out)
-            .handle_all(&mut plaintext)?;
-        if !tls_out.is_empty() {
-            sock.write_all(&tls_out)?;
-            tls_out.clear();
+    let mut plaintext = Vec::new();
+    loop {
+        match conn.read_tls(&mut sock) {
+            Ok(0) => break,
+            Ok(_) => {}
+            Err(e) if e.kind() == std::io::ErrorKind::UnexpectedEof => break,
+            Err(e) => return Err(e.into()),
         }
+        let state = conn.process_new_packets()?;
+        conn.write_tls(&mut sock)?;
+
+        conn.reader()
+            .take(state.plaintext_bytes_to_read() as u64)
+            .read_to_end(&mut plaintext)?;
+
         if state.peer_has_closed() {
             break;
         }
     }
 
     // Be polite: tell the peer we are done, even if it already closed.
-    if conn.send_close_notify(&mut tls_out).is_ok() && !tls_out.is_empty() {
-        let _ = sock.write_all(&tls_out);
-    }
+    conn.send_close_notify();
+    let _ = conn.write_tls(&mut sock);
 
     println!("\nResponse:\n{}", String::from_utf8_lossy(&plaintext));
 
@@ -182,9 +181,9 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
 
 /// Resolves an index or a name (`AEGIS`, `128L`, `AES128`, ...) to suites.
 fn select(
-    candidates: &[&'static Tls13CipherSuite],
+    candidates: &[SupportedCipherSuite],
     selection: &str,
-) -> Result<Vec<&'static Tls13CipherSuite>, String> {
+) -> Result<Vec<SupportedCipherSuite>, String> {
     if let Ok(index) = selection.parse::<usize>() {
         return match candidates.get(index) {
             Some(suite) => Ok(vec![*suite]),
@@ -201,7 +200,7 @@ fn select(
     let matches: Vec<_> = candidates
         .iter()
         .copied()
-        .filter(|s| normalise(&suite_name(s.common.suite)).contains(&needle))
+        .filter(|s| normalise(&suite_name(s.suite())).contains(&needle))
         .collect();
 
     if matches.is_empty() {
@@ -215,11 +214,14 @@ mod tests {
     use super::{aegis_suites, select};
 
     fn selected(selection: &str) -> Vec<u16> {
-        let candidates: Vec<_> = aegis_suites().iter().map(|(suite, _)| *suite).collect();
+        let candidates: Vec<_> = aegis_suites()
+            .iter()
+            .map(|(suite, _)| rustls_aegis::rustls::SupportedCipherSuite::Tls13(suite))
+            .collect();
         select(&candidates, selection)
             .expect("selection")
             .iter()
-            .map(|suite| suite.common.suite.0)
+            .map(|suite| suite.suite().into())
             .collect()
     }
 

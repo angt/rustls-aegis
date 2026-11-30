@@ -1,12 +1,12 @@
 use rustls::crypto::cipher::{
-    AeadKey, InboundOpaque, Iv, Nonce, OutboundPlain, Record, RecordDecrypter, RecordEncrypter,
-    Tls13AeadAlgorithm, UnsupportedOperationError, encode_record_header, make_tls13_aad,
+    AeadKey, InboundOpaqueMessage, InboundPlainMessage, Iv, MessageDecrypter, MessageEncrypter,
+    Nonce, OutboundOpaqueMessage, OutboundPlainMessage, PrefixedPayload, Tls13AeadAlgorithm,
+    UnsupportedOperationError, make_tls13_aad,
 };
-use rustls::enums::ContentType;
-use rustls::{ConnectionTrafficSecrets, Error};
+use rustls::{ConnectionTrafficSecrets, ContentType, Error, ProtocolVersion};
 
 const KEY_LEN: usize = 16;
-const NONCE_LEN: usize = 16;
+const IV_LEN: usize = 16;
 const TAG_LEN: usize = 16;
 
 macro_rules! aegis_mod {
@@ -23,11 +23,11 @@ macro_rules! aegis_mod {
             pub(crate) struct $public_name;
 
             impl Tls13AeadAlgorithm for $public_name {
-                fn encrypter(&self, key: AeadKey, iv: Iv) -> Box<dyn RecordEncrypter> {
+                fn encrypter(&self, key: AeadKey, iv: Iv) -> Box<dyn MessageEncrypter> {
                     Box::new(Tls13AegisCipher::new(&key, iv))
                 }
 
-                fn decrypter(&self, key: AeadKey, iv: Iv) -> Box<dyn RecordDecrypter> {
+                fn decrypter(&self, key: AeadKey, iv: Iv) -> Box<dyn MessageDecrypter> {
                     Box::new(Tls13AegisCipher::new(&key, iv))
                 }
 
@@ -35,8 +35,11 @@ macro_rules! aegis_mod {
                     KEY_LEN
                 }
 
+                // AEGIS takes a 128-bit nonce, not the 96-bit one the built-in
+                // suites use. This is the whole reason 0.23 needs a patched
+                // rustls: without it the traffic IV would be 12 bytes.
                 fn iv_len(&self) -> usize {
-                    NONCE_LEN
+                    IV_LEN
                 }
 
                 fn extract_keys(
@@ -55,8 +58,14 @@ macro_rules! aegis_mod {
 
             impl Tls13AegisCipher {
                 fn new(key: &AeadKey, iv: Iv) -> Self {
+                    // rustls sizes `key` from `key_len()`, so this is `KEY_LEN`
+                    // in production. Slice rather than require an exact length:
+                    // 0.23 has no public way to build an `AeadKey` of a given
+                    // length, which makes test-only keys 32 bytes long.
+                    let key = key.as_ref();
+                    debug_assert!(key.len() >= KEY_LEN);
                     let mut aegis_key = [0u8; KEY_LEN];
-                    aegis_key.copy_from_slice(key.as_ref());
+                    aegis_key.copy_from_slice(&key[..KEY_LEN]);
                     Self {
                         key: Key::from(aegis_key),
                         iv,
@@ -65,35 +74,34 @@ macro_rules! aegis_mod {
 
                 #[inline(always)]
                 fn instantiate(&self, seq: u64) -> Result<$aegis_cipher, Error> {
-                    let nonce = Nonce::new(&self.iv, seq).to_array::<NONCE_LEN>()?;
+                    let nonce = Nonce::new(&self.iv, seq).to_array::<IV_LEN>()?;
                     Ok(<$aegis_cipher>::new(&self.key, &nonce))
                 }
             }
 
-            impl RecordEncrypter for Tls13AegisCipher {
+            impl MessageEncrypter for Tls13AegisCipher {
                 fn encrypt(
                     &mut self,
-                    msg: Record<OutboundPlain<'_>>,
+                    msg: OutboundPlainMessage<'_>,
                     seq: u64,
-                    out: &mut Vec<u8>,
-                ) -> Result<(), Error> {
-                    let total_len = self.encrypted_payload_len(msg.payload.len());
-                    let typ = ContentType::ApplicationData;
+                ) -> Result<OutboundOpaqueMessage, Error> {
+                    let inner_len = msg.payload.len() + 1;
+                    let total_len = inner_len + TAG_LEN;
+
+                    let mut payload = PrefixedPayload::with_capacity(total_len);
+                    payload.extend_from_chunks(&msg.payload);
+                    payload.extend_from_slice(&[u8::from(msg.typ)]);
+
                     let cipher = self.instantiate(seq)?;
+                    let aad = make_tls13_aad(total_len);
+                    let tag = cipher.encrypt_in_place(payload.as_mut(), &aad);
+                    payload.extend_from_slice(&tag);
 
-                    let header = encode_record_header(typ, msg.version, total_len as u16);
-                    out.reserve(header.len() + total_len);
-                    out.extend_from_slice(&header);
-                    let start = out.len();
-
-                    msg.payload.copy_to_vec(out);
-                    out.extend_from_slice(&msg.typ.to_array());
-
-                    let aad = make_tls13_aad(typ, msg.version.encode(), total_len);
-                    let tag = cipher.encrypt_in_place(&mut out[start..], &aad);
-                    out.extend_from_slice(&tag);
-
-                    Ok(())
+                    Ok(OutboundOpaqueMessage::new(
+                        ContentType::ApplicationData,
+                        ProtocolVersion::TLSv1_2,
+                        payload,
+                    ))
                 }
 
                 fn encrypted_payload_len(&self, payload_len: usize) -> usize {
@@ -101,28 +109,30 @@ macro_rules! aegis_mod {
                 }
             }
 
-            impl RecordDecrypter for Tls13AegisCipher {
+            impl MessageDecrypter for Tls13AegisCipher {
                 fn decrypt<'a>(
                     &mut self,
-                    mut record: Record<InboundOpaque<'a>>,
+                    mut msg: InboundOpaqueMessage<'a>,
                     seq: u64,
-                ) -> Result<Record<&'a [u8]>, Error> {
-                    let total_len = record.payload.len();
+                ) -> Result<InboundPlainMessage<'a>, Error> {
+                    let buf: &mut [u8] = &mut msg.payload;
+                    let total_len = buf.len();
                     if total_len < TAG_LEN + 1 {
                         return Err(Error::DecryptError);
                     }
-                    let payload_len = total_len - TAG_LEN;
-                    let cipher = self.instantiate(seq)?;
-                    let aad = make_tls13_aad(record.typ, record.version.version(), total_len);
 
-                    let (ciphertext, tag) = record.payload.split_at_mut(payload_len);
-                    let tag = Tag::try_from(tag).map_err(|_| Error::DecryptError)?;
+                    let payload_len = total_len - TAG_LEN;
+                    let (ciphertext, tag) = buf.split_at_mut(payload_len);
+                    let tag = Tag::try_from(&*tag).map_err(|_| Error::DecryptError)?;
+
+                    let cipher = self.instantiate(seq)?;
+                    let aad = make_tls13_aad(total_len);
                     cipher
                         .decrypt_in_place(ciphertext, &tag, &aad)
                         .map_err(|_| Error::DecryptError)?;
 
-                    record.payload.truncate(payload_len);
-                    record.into_tls13_unpadded_record()
+                    msg.payload.truncate(payload_len);
+                    msg.into_tls13_unpadded_message()
                 }
             }
         }
