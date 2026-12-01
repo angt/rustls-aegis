@@ -27,7 +27,7 @@ needs 16. The `iv_len()` hook that makes the IV length a property of the AEAD is
 a 0.24 API, so this branch depends on a backport of it:
 
 ```toml
-rustls = { git = "https://github.com/angt/rustls", tag = "aegis-0.23.46-1" }
+rustls = { git = "https://github.com/angt/rustls", tag = "aegis-0.23.46-2" }
 ```
 
 The backport keeps the 12-byte default, so every built-in suite behaves exactly

@@ -26,7 +26,7 @@ demo = ["dep:clap", "dep:url", "dep:webpki-roots"]
 # demo clears them when a suite is selected. `logging` quiets the unactionable
 # "no provider installed" noise when a caller does not set a process default.
 [dependencies]
-rustls = { git = "https://github.com/angt/rustls", tag = "aegis-0.23.46-1", default-features = false, features = ["std", "tls12", "logging"] }
+rustls = { git = "https://github.com/angt/rustls", tag = "aegis-0.23.46-2", default-features = false, features = ["std", "tls12", "logging"] }
 aegis = "0.9"
 sha2 = "0.11"
 hmac = "0.13"

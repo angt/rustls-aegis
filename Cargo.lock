@@ -979,7 +979,7 @@ dependencies = [
 [[package]]
 name = "rustls"
 version = "0.23.46"
-source = "git+https://github.com/angt/rustls?tag=aegis-0.23.46-1#26e6d505665f90995396937f7308079469a8c97c"
+source = "git+https://github.com/angt/rustls?tag=aegis-0.23.46-2#18285cb3fc3649110f52d1cc98e39b2cdc201f8b"
 dependencies = [
  "aws-lc-rs",
  "log",
